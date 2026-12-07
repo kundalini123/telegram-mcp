@@ -1,0 +1,9 @@
+**
+!pyproject.toml
+!uv.lock
+!telegram_mcp/
+!telegram_mcp/*.py
+!deploy/
+!deploy/Dockerfile
+!deploy/transcribe/
+!deploy/transcribe/*.py

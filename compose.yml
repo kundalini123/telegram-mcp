@@ -1,0 +1,27 @@
+services:
+  telegram-mcp:
+    image: telegram-mcp:0.2.0
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:${TELEGRAM_MCP_LOCAL_PORT:-8000}:8000"
+    environment:
+      TELEGRAM_MCP_BASE_URL: "${TELEGRAM_MCP_BASE_URL:?Set your HTTPS origin in .env}"
+      TELEGRAM_MCP_OWNER_PEER: "${TELEGRAM_MCP_OWNER_PEER:-me}"
+      TELEGRAM_MCP_STAGE: "${TELEGRAM_MCP_STAGE:-3}"
+      TELEGRAM_MCP_STATIC_CLIENTS: "${TELEGRAM_MCP_STATIC_CLIENTS:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      POLZA_API_KEY: "${POLZA_API_KEY:-}"
+    volumes:
+      - state:/var/lib/telegram-mcp
+
+volumes:
+  state:
