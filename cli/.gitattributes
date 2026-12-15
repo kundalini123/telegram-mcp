@@ -1,0 +1,2 @@
+# A unified diff prefixes unchanged Go lines with a space before their tabs.
+video.patch whitespace=-space-before-tab

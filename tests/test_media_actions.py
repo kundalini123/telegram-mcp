@@ -5,6 +5,7 @@ import pytest
 from mcp.server.fastmcp import FastMCP
 
 from telegram_mcp.media_actions import _download_input, _file_name, register_media_actions, register_transcription
+from telegram_mcp.tools import GotdRunner, register_tools
 
 
 def test_file_url_rejects_private_redirects_and_credentials(tmp_path):
@@ -30,6 +31,43 @@ def test_real_mcp_registration_exposes_file_metadata(tmp_path):
     file_schema = schema['$defs']['ChatFile']
     assert set(file_schema['required']) == {'download_url', 'file_id'}
     assert set(file_schema['properties']) == {'download_url', 'file_id', 'mime_type', 'file_name'}
+
+
+def test_video_upload_and_history_preserve_video_metadata(tmp_path):
+    binary = tmp_path / "fake-tg"
+    binary.write_text("""#!/usr/bin/env python3
+import json
+from pathlib import Path
+import sys
+
+args = sys.argv[5:]
+state = Path(sys.argv[2])
+if args[0] == "upload":
+    assert args[1:-1] == ["--peer", "me", "--type", "video", "--filename", "wide clip.mp4", "--"]
+    path = Path(args[-1])
+    assert path.read_bytes() == b"unchanged video bytes"
+    state.write_text(json.dumps({"id": 42, "media": "document",
+                                 "video": {"width": 1920, "height": 1080, "duration": 12.5}}))
+    result = {"files": [{"path": str(path), "message_id": 42}]}
+else:
+    assert args == ["history", "--limit", "1", "--", "me"]
+    result = {"messages": [json.loads(state.read_text())]}
+print(json.dumps({"schema": 1, "data": result}))
+""")
+    binary.chmod(0o700)
+    runner = GotdRunner(str(binary), str(tmp_path / "config"), str(tmp_path / "lock"))
+    mcp = FastMCP("test")
+    register_tools(mcp, runner, lambda: None)
+    register_media_actions(mcp, runner, lambda scope: None, runner.download_message, tmp_path)
+    tools = {tool.name: tool.fn for tool in mcp._tool_manager.list_tools()}
+    file = {"file_id": "test", "download_url": "https://files.openai.com/test", "file_name": "wide clip.mp4"}
+    with patch("telegram_mcp.media_actions._download_input",
+               side_effect=lambda item, path: path.write_bytes(b"unchanged video bytes")):
+        upload = tools["telegram_send_file"](file=file, kind="video", peer="me")["files"][0]
+    assert not Path(upload["path"]).exists()
+    message = tools["telegram_history"](peer="me", limit=1)["messages"][0]
+    assert message["id"] == upload["message_id"]
+    assert message["video"] == {"width": 1920, "height": 1080, "duration": 12.5}
 
 
 def test_jobs_bound_to_grant(tmp_path, monkeypatch):

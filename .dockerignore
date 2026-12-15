@@ -7,3 +7,6 @@
 !deploy/Dockerfile
 !deploy/transcribe/
 !deploy/transcribe/*.py
+!cli/
+!cli/install.sh
+!cli/checksums.txt

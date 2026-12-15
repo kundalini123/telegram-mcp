@@ -72,7 +72,10 @@ def register_media_actions(mcp: Any, runner: Any, require_scope: Callable[[str],
     @mcp.tool(meta=file_meta, annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False})
     def telegram_send_file(file: ChatFile, kind: Literal["photo", "document", "video", "voice", "audio"],
                            peer: str = "owner", caption: str = "") -> Any:
-        """Send a ChatGPT file to Telegram. Owner is the user's personal account. Photo is sent as a file; use an album for photo display."""
+        """Send a ChatGPT file to Telegram. Owner is the user's personal account.
+        Use kind="video" for in-chat playback with original proportions. Use "document"
+        for an explicit file attachment. Photos are sent as files unless in an album.
+        """
         require_scope("telegram:compose")
         target = _peer(owner_peer if peer == "owner" else peer)
         if len(caption) > 1024 or "\x00" in caption:

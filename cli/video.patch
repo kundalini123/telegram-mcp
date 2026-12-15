@@ -1,0 +1,174 @@
+--- a/cmd/tg/album.go
++++ b/cmd/tg/album.go
+@@ -18,12 +18,14 @@
+
+ // albumMedia builds an album media option from an uploaded file, choosing the
+ // kind from the MIME type. Caption (if any) is attached to this item.
+-func albumMedia(fileInput tg.InputFileClass, fileName, mime string, caption []styling.StyledTextOption) message.MultiMediaOption {
++func albumMedia(
++	fileInput tg.InputFileClass, fileName, mime string, caption []styling.StyledTextOption, video videoMetadata,
++) message.MultiMediaOption {
+ 	switch {
+ 	case strings.HasPrefix(mime, "image/"):
+ 		return message.UploadedPhoto(fileInput, caption...)
+ 	case strings.HasPrefix(mime, "video/"):
+-		return message.UploadedDocument(fileInput, caption...).Filename(fileName).MIME(mime).Video()
++		return video.attach(message.UploadedDocument(fileInput, caption...).Filename(fileName).MIME(mime))
+ 	case strings.HasPrefix(mime, "audio/"):
+ 		return message.UploadedDocument(fileInput, caption...).Filename(fileName).MIME(mime).Audio()
+ 	default:
+@@ -53,12 +55,16 @@
+ 		return nil, errors.Wrapf(err, "stat %q", path)
+ 	}
+
++	video, err := probeVideo(ctx, path, mime.String(), "")
++	if err != nil {
++		return nil, err
++	}
+ 	fileName := filepath.Base(path)
+ 	fileInput, err := upld.Upload(ctx, uploader.NewUpload(fileName, f, info.Size()))
+ 	if err != nil {
+ 		return nil, errors.Wrapf(err, "upload %q", path)
+ 	}
+-	return albumMedia(fileInput, fileName, mime.String(), caption), nil
++	return albumMedia(fileInput, fileName, mime.String(), caption, video), nil
+ }
+
+ func (a *app) newAlbumCmd() *cobra.Command {
+--- a/cmd/tg/album_test.go
++++ b/cmd/tg/album_test.go
+@@ -2,6 +2,7 @@
+
+ import (
+ 	"testing"
++	"time"
+
+ 	"github.com/gotd/td/telegram/message"
+ 	"github.com/gotd/td/tg"
+@@ -18,7 +19,7 @@
+ 		{"audio/mpeg", (*message.AudioDocumentBuilder)(nil)},
+ 		{"application/pdf", (*message.UploadedDocumentBuilder)(nil)},
+ 	} {
+-		got := albumMedia(file, "f", tc.mime, nil)
++		got := albumMedia(file, "f", tc.mime, nil, videoMetadata{width: 1920, height: 1080, duration: time.Second})
+ 		switch tc.want.(type) {
+ 		case *message.UploadedPhotoBuilder:
+ 			if _, ok := got.(*message.UploadedPhotoBuilder); !ok {
+--- a/cmd/tg/app.go
++++ b/cmd/tg/app.go
+@@ -219,7 +219,7 @@
+ 		d = tg.NewUpdateDispatcher()
+ 	}
+
+-	appID, appHash, err := effectiveCreds(st.acc)
++	appID, appHash, err := a.mediaApp(ctx, st, rp)
+ 	if err != nil {
+ 		return err
+ 	}
+--- a/cmd/tg/format.go
++++ b/cmd/tg/format.go
+@@ -163,6 +163,7 @@
+ 	}
+ 	if media, ok := msg.GetMedia(); ok {
+ 		item.Media = mediaType(media)
++		item.Video = receivedVideo(media)
+ 	}
+ 	if from, ok := msg.GetFromID(); ok {
+ 		ref := describePeer(from, ent)
+--- a/cmd/tg/history.go
++++ b/cmd/tg/history.go
+@@ -14,13 +14,14 @@
+
+ // messageItem describes one message.
+ type messageItem struct {
+-	ID      int      `json:"id"`
+-	Date    int      `json:"date"`
+-	Out     bool     `json:"out"`
+-	From    *peerRef `json:"from,omitempty"`
+-	Text    string   `json:"text,omitempty"`
+-	Media   string   `json:"media,omitempty"`
+-	ReplyTo int      `json:"reply_to,omitempty"`
++	ID      int        `json:"id"`
++	Date    int        `json:"date"`
++	Out     bool       `json:"out"`
++	From    *peerRef   `json:"from,omitempty"`
++	Text    string     `json:"text,omitempty"`
++	Media   string     `json:"media,omitempty"`
++	Video   *videoInfo `json:"video,omitempty"`
++	ReplyTo int        `json:"reply_to,omitempty"`
+ }
+
+ // historyResult is the result of `tg history`.
+--- a/cmd/tg/main.go
++++ b/cmd/tg/main.go
+@@ -11,7 +11,9 @@
+ 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+ 	defer cancel()
+
+-	if err := newRootCmd().ExecuteContext(ctx); err != nil {
++	root := newRootCmd()
++	routeMediaCommands(root)
++	if err := root.ExecuteContext(ctx); err != nil {
+ 		// Concise message by default; full chain + stack with TG_DEBUG for
+ 		// troubleshooting. All diagnostics go to stderr.
+ 		if os.Getenv("TG_DEBUG") != "" {
+--- a/cmd/tg/upload.go
++++ b/cmd/tg/upload.go
+@@ -81,6 +81,7 @@
+ 	fileInput tg.InputFileClass,
+ 	option []styling.StyledTextOption,
+ 	fileName, mime string,
++	video videoMetadata,
+ ) message.MediaOption {
+ 	file := message.UploadedDocument(fileInput, option...)
+ 	if uf.filename != "" {
+@@ -94,7 +95,7 @@
+ 		case "file":
+ 			return file.ForceFile(true).MIME(mime)
+ 		case "video":
+-			return file.Video()
++			return video.attach(file.MIME(mime))
+ 		case "audio":
+ 			return file.Audio()
+ 		case "voice":
+@@ -111,8 +112,8 @@
+
+ 	file = file.MIME(mime)
+ 	switch {
+-	case strings.HasPrefix(mime, "video"):
+-		return file.Video()
++	case strings.HasPrefix(mime, "video/"):
++		return video.attach(file)
+ 	case strings.HasPrefix(mime, "audio"):
+ 		return file.Audio()
+ 	case mime == message.DefaultGifMIME:
+@@ -175,6 +176,10 @@
+ 		return 0, err
+ 	}
+
++	video, err := probeVideo(ctx, path, m.String(), uf.docType.value)
++	if err != nil {
++		return 0, err
++	}
+ 	fileName := filepath.Base(path)
+
+ 	uploadFileName := fileName
+@@ -210,7 +215,7 @@
+ 		}
+
+ 		b, options := uf.msg.apply(builder, uf.message)
+-		id, err := unpack.MessageID(b.Media(ctx, prepareFile(uf, fileInput, options, fileName, m.String())))
++		id, err := unpack.MessageID(b.Media(ctx, prepareFile(uf, fileInput, options, fileName, m.String(), video)))
+ 		if err != nil {
+ 			return errors.Wrapf(err, "send %q", path)
+ 		}
+@@ -235,6 +240,8 @@
+ 		Long: `Upload a file to a peer. If <path> is a directory, every file under it is
+ uploaded. With no --peer, files go to your own Saved Messages.
+
+-The document type is detected from the file's MIME type unless --type is set.`,
++The document type is detected from the file's MIME type unless --type is set.
++Videos require ffprobe for display dimensions and duration. Upload stops
++if either is unavailable. Use --type file to explicitly send a document.`,
+ 		Example: `  # Upload a file to Saved Messages
+   tg upload ./report.pdf
